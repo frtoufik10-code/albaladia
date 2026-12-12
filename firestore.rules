@@ -1,0 +1,110 @@
+rules_version = '2';
+// قواعد الحماية: من يقدر يقرا ويكتب واش في قاعدة البيانات
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAnon() { return request.auth.token.firebase.sign_in_provider == 'anonymous'; }
+    function member() { return signedIn() && !isAnon(); }          // مواطن عنده حساب (ماشي ضيف)
+    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function own() { return request.resource.data.uid == request.auth.uid; }
+    function str(v, max) { return v is string && v.size() <= max; }
+    function path(c, id) { return /databases/$(database)/documents/$(c)/$(id); }
+
+    // رئيس البلدية: يتزاد يدوياً من الكونسول فقط
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // معلومات الحساب: صاحبها والرئيس فقط
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create, update: if member() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'phone', 'hay', 'createdAt'])
+        && str(request.resource.data.name, 80) && str(request.resource.data.phone, 20);
+      allow delete: if false;
+    }
+
+    // الشكاوى: يقراها الجميع، بلا اسم ولا رقم
+    match /complaints/{cid} {
+      allow read: if signedIn();
+      allow create: if signedIn() && own()
+        && request.resource.data.keys().hasOnly(['cat', 'title', 'text', 'hay', 'x', 'y', 'st', 't', 'votes', 'uid', 'media', 'log'])
+        && request.resource.data.st == 0 && request.resource.data.votes == 0
+        && str(request.resource.data.title, 100) && str(request.resource.data.text, 2000)
+        && request.resource.data.x is number && request.resource.data.y is number
+        && request.resource.data.media is list && request.resource.data.media.size() <= 4
+        && request.resource.data.log is list && request.resource.data.log.size() == 1;
+      // الرئيس يبدّل الحالة ويرد. المواطن يزيد صوت واحد فقط مع وثيقة votes
+      allow update: if isAdmin()
+        || (member()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
+          && request.resource.data.votes == resource.data.votes + 1
+          && !exists(path('votes', cid + '_' + request.auth.uid))
+          && existsAfter(path('votes', cid + '_' + request.auth.uid)));
+      allow delete: if isAdmin();
+    }
+
+    // هوية صاحب الشكوى: الرئيس فقط (وصاحبها)
+    match /private/{cid} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if signedIn() && own()
+        && !exists(path('complaints', cid))
+        && getAfter(path('complaints', cid)).data.uid == request.auth.uid
+        && str(request.resource.data.name, 80) && str(request.resource.data.phone, 20);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // الصور والصوت (في الخطة المجانية)
+    match /media/{mid} {
+      allow read: if signedIn();
+      allow create: if signedIn() && own()
+        && mid.matches(request.resource.data.cid + '_[0-3]')
+        && !exists(path('complaints', request.resource.data.cid))
+        && getAfter(path('complaints', request.resource.data.cid)).data.uid == request.auth.uid
+        && (!('data' in request.resource.data) || str(request.resource.data.data, 1000000));
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // «أنا أيضاً متضرر»: صوت واحد لكل مواطن في كل شكوى
+    match /votes/{vid} {
+      allow read: if signedIn() && resource.data.uid == request.auth.uid;
+      allow create: if member() && own() && vid == request.resource.data.cid + '_' + request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // الإعلانات والمشاريع: يكتبها الرئيس فقط
+    match /anns/{id} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /projects/{id} { allow read: if signedIn(); allow write: if isAdmin(); }
+
+    // الساعات المحجوزة: يشوفها الجميع بلا أسماء
+    match /slots/{sid} {
+      allow read: if signedIn();
+      allow create: if member() && own() && request.resource.data.ok == false
+        && request.resource.data.keys().hasOnly(['date', 'slot', 'uid', 'ok'])
+        && existsAfter(path('appts', sid));
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    // تفاصيل الموعد (الاسم، الرقم، السبب): الرئيس وصاحب الموعد
+    match /appts/{aid} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if member() && own()
+        && getAfter(path('slots', aid)).data.uid == request.auth.uid
+        && str(request.resource.data.why, 500);
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    // طلبات الوثائق
+    match /docreq/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if member() && own() && request.resource.data.ready == false
+        && str(request.resource.data.t, 60);
+      allow update, delete: if isAdmin();
+    }
+  }
+}
