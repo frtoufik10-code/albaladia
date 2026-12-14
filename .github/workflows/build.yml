@@ -36,6 +36,12 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Android permissions (location, camera, microphone)
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n</manifest>#' $M
+          grep -c "ACCESS_FINE_LOCATION" $M
+
       - name: App icon and splash
         run: |
           R=android/app/src/main/res
